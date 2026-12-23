@@ -1,7 +1,8 @@
 # Remaining implementation checklist
 
 The current supported behavior and SQL reference live in
-[diesel-aip-160/README.md](diesel-aip-160/README.md). These are remaining gaps,
+[docs/syntax-and-sql.md](docs/syntax-and-sql.md) and the other guides under
+`docs/`. These are remaining gaps,
 not promises of support. Native SQL type dispatch, nullable integers, enum
 codecs, database execution tests, and generic ranking are already implemented.
 

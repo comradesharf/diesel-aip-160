@@ -1,0 +1,15 @@
+---
+name: diesel-aip-160
+description: >-
+  Use when integrating or querying with the diesel-aip-160 crate (parsing
+  AIP-160 filter strings into parameterized Diesel predicates, derives, or
+  PostgreSQL full-text search).
+---
+
+# diesel-aip-160
+
+- **Install with one backend:** Add `diesel-aip-160` (re-exports `Aip160Filter`, `Aip160Jsonb`, `Aip160PgEnum`) and enable exactly one of `postgres`, `mysql`, or `sqlite` (optionally add `native-types`, `chrono`, `time`, `uuid`, `numeric`, `ipnet-address`, or `network-address`). Enabling multiple backends is a compile error.
+- **Derive and compile:** Annotate a named-field model with `#[derive(Aip160Filter)]` and `#[diesel(table_name = your_table)]`, then call `Model::compile_filter(input)?`. Empty/whitespace input returns `Ok(None)`; pass `Some(predicate)` to `.into_boxed::<Backend>().filter(predicate)`. All values are bound as SQL parameters.
+- **Filter syntax gotchas:** Supported operators are `=`, `!=`, `<`, `<=`, `>`, `>=`, and `:`. **`OR` binds tighter than `AND`**—use parentheses to group explicitly. `*` is a wildcard in text `=`/`!=` (even quoted); `:` treats `*` as literal except unquoted `field:*` presence checks. Unquoted `null` checks SQL `NULL`; `"null"` matches literal text. No CEL operators (`==`, `&&`), functions, or field-to-field comparisons.
+- **Attributes & extensions:** Use `#[aip160(skip)]` to exclude fields, `adapter = ...` for custom `FieldAdapter`, `search(postgres, configuration = "...")` / `search_adapter` for full-text search, and `global_search_adapter` to override default OR expansion.
+- **Deep dives:** See `docs/syntax-and-sql.md`, `docs/jsonb-and-enums.md`, `docs/search-and-ranking.md`, and `docs/compiler-and-limits.md`. For verification, run backend tests separately (e.g., `cargo test -p diesel-aip-160 --features sqlite`).
