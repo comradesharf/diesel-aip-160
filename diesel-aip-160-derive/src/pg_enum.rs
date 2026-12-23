@@ -124,6 +124,21 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream
             {
                 ::diesel_aip_160::anyhow::bail!("enum fields do not support text search")
             }
+
+            #[doc(hidden)]
+            pub fn __aip160_text_function_compare<__Aip160Column>(
+                _: __Aip160Column,
+                _: &str,
+                _: &str,
+                _: Option<::diesel_aip_160::compiler::TextFunction>,
+                _: ::diesel_aip_160::parser::Comparator,
+                _: &::diesel_aip_160::parser::Value,
+                _: Option<::diesel_aip_160::compiler::TextFunction>,
+            ) -> ::diesel_aip_160::anyhow::Result<::diesel_aip_160::diesel_helpers::Predicate<__Aip160Column::Table>>
+            where __Aip160Column: ::diesel_aip_160::diesel::Column,
+            {
+                ::diesel_aip_160::anyhow::bail!("enum fields do not support text functions")
+            }
         }
 
         impl #impl_generics ::diesel_aip_160::diesel::deserialize::FromSql<

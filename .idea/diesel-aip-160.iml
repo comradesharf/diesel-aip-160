@@ -8,6 +8,7 @@
       <sourceFolder url="file://$MODULE_DIR$/diesel-aip-160/examples" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/diesel-aip-160/src" isTestSource="false" />
       <sourceFolder url="file://$MODULE_DIR$/diesel-aip-160/tests" isTestSource="true" />
+      <sourceFolder url="file://$MODULE_DIR$/diesel-aip-160/benches" isTestSource="true" />
       <excludeFolder url="file://$MODULE_DIR$/target" />
     </content>
     <orderEntry type="inheritedJdk" />
