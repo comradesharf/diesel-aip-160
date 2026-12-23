@@ -1,13 +1,36 @@
-# Releasing 0.1.0-beta.8
+# Releasing diesel-aip-160
 
-Release notes and migration guidance are in [CHANGELOG.md](CHANGELOG.md).
-Both crates use the workspace version; publish the derive crate first so the
-runtime crate's versioned dependency can resolve on crates.io.
+Releases are automated with [Release Please](https://github.com/googleapis/release-please)
+and [crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing)
+via [.github/workflows/release-please.yml](.github/workflows/release-please.yml).
+Both workspace crates release together in lockstep under a single `vX.Y.Z` tag.
 
-## Validate
+## How releases work
 
-Use the pinned Rust 1.99.0 toolchain. Run backend configurations separately
-because enabling multiple backends is unsupported.
+1. Merge conventional commits to `main`:
+   - `fix:` bumps patch (`0.1.0` → `0.1.1`)
+   - `feat:` bumps minor (`0.1.0` → `0.2.0`)
+   - `feat!:` or `BREAKING CHANGE:` bumps minor while pre-1.0 (`bump-minor-pre-major: true`)
+   - To request a specific version (such as promoting from `0.1.0-beta.8` to `0.1.0`, or later to `1.0.0`), include a `Release-As: X.Y.Z` footer in a commit message.
+2. Release Please opens and maintains a release PR that updates:
+   - `[workspace.package].version` in `Cargo.toml`
+   - `diesel-aip-160-derive` dependency version in `diesel-aip-160/Cargo.toml`
+   - `Cargo.lock`
+   - `CHANGELOG.md`
+   - Marked version pins in `diesel-aip-160/README.md` and `diesel-aip-160-derive/README.md`
+3. When the release PR is merged, Release Please creates the `vX.Y.Z` tag and GitHub Release, then the `publish` job publishes `diesel-aip-160-derive`, waits for crates.io index availability, and publishes `diesel-aip-160`.
+
+## One-time repository setup
+
+- On **crates.io**, enable Trusted Publishing for both `diesel-aip-160-derive` and `diesel-aip-160` referencing:
+  - Repository owner: `comradesharf`
+  - Repository name: `diesel-aip-160`
+  - Workflow filename: `release-please.yml`
+- On **GitHub**, enable *Allow GitHub Actions to create and approve pull requests* under Repository Settings → Actions → General.
+
+## Validate before merging a release PR
+
+Run backend configurations separately because enabling multiple backends is unsupported.
 
 ```sh
 cargo fmt --all -- --check
@@ -26,15 +49,12 @@ done
 ./scripts/test-native-types.sh
 ```
 
-The final command requires Docker and executes the native database tests
-using the Rust 1.99.1 container toolchain.
+The final command requires Docker and executes the native database tests.
 Review any ignored tests separately; ordinary Cargo tests do not execute them.
 
-## Package and publish
+## Manual publish fallback
 
-Commit the release preparation before running these commands. Cargo verifies
-the packaged derive crate during the dry run. The runtime dry run must follow
-publication and registry availability of the matching derive version.
+If the automated publish job needs to be completed manually, publish the derive crate first so the runtime crate's versioned dependency can resolve on crates.io:
 
 ```sh
 cargo publish -p diesel-aip-160-derive --locked --dry-run
@@ -42,37 +62,3 @@ cargo publish -p diesel-aip-160-derive --locked
 cargo publish -p diesel-aip-160 --locked --dry-run
 cargo publish -p diesel-aip-160 --locked
 ```
-
-After both versions are published, tag the release commit and push the tag:
-
-```sh
-git tag -a v0.1.0-beta.8 -m 'Release 0.1.0-beta.8'
-git push origin v0.1.0-beta.8
-```
-
-Use the beta.8 changelog section as the release description. Package dry runs,
-publication, and tagging are separate steps; preparing these files does not
-publish a release.
-
-## Preparation checks (2026-10-18)
-
-- Both workspace crates, the runtime's derive dependency, lockfile, and
-  installation examples use `0.1.0-beta.8`. The changelog includes prefix-search
-  release notes, breaking API changes, and migration guidance from beta.7.
-- Formatting, locked workspace tests, and Clippy passed offline with the pinned
-  Rust 1.99.0 toolchain.
-- All-target tests, doctests, Clippy, and strict rustdoc (`-D warnings`) passed
-  separately for `sqlite-integration`, `mysql`, and `postgres` with `native-types`.
-- Docker PostgreSQL, MySQL, and SQLite execution suites passed with Rust 1.99.1,
-  including ignored tests and PostgreSQL prefix-search execution, autocomplete,
-  ranking, and GIN index eligibility. Compose ran under isolated project
-  `aip160-beta8-release` with host database ports disabled; its containers and
-  volumes were removed after validation.
-- `cargo package -p diesel-aip-160-derive --locked --offline --allow-dirty`
-  built and verified the beta.8 archive. Both package file lists include the MIT
-  license; the runtime list includes search/ranking source, examples, and the
-  prefix-search regression tests.
-- Runtime packaging was attempted offline and cannot resolve
-  `diesel-aip-160-derive ^0.1.0-beta.8` from the local crates.io index. Repeat
-  its dry run after publishing the matching derive crate and waiting for registry
-  availability. No publication or release tag has been performed.

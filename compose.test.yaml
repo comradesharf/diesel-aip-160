@@ -8,7 +8,7 @@ x-tests: &tests
     - test_target:/build
     - test_registry:/usr/local/cargo/registry
   environment:
-    RUSTUP_TOOLCHAIN: 1.99.1
+    RUSTUP_TOOLCHAIN: 1.100.0
     AIP160_TEST_DATABASE_URL: postgres://aip160:aip160@postgres:5432/aip160
     AIP160_MYSQL_DATABASE_URL: mysql://aip160:aip160@mysql:3306/aip160
 
