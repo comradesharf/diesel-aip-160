@@ -1,0 +1,70 @@
+name: Release Please
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Run Release Please
+        id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Authenticate with crates.io
+        id: crates-auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish diesel-aip-160-derive
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
+        run: cargo publish -p diesel-aip-160-derive --locked
+
+      - name: Wait for diesel-aip-160-derive on crates.io
+        env:
+          RELEASE_VERSION: ${{ needs.release-please.outputs.version }}
+        run: |
+          for attempt in $(seq 1 24); do
+            if curl -fsSL "https://index.crates.io/di/es/diesel-aip-160-derive" | grep -Fq "\"vers\":\"${RELEASE_VERSION}\""; then
+              echo "diesel-aip-160-derive ${RELEASE_VERSION} is available on crates.io"
+              exit 0
+            fi
+            echo "Attempt ${attempt}/24: waiting for diesel-aip-160-derive ${RELEASE_VERSION}..."
+            sleep 5
+          done
+          echo "Timed out waiting for diesel-aip-160-derive ${RELEASE_VERSION} on crates.io"
+          exit 1
+
+      - name: Publish diesel-aip-160
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
+        run: cargo publish -p diesel-aip-160 --locked
