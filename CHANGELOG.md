@@ -5,6 +5,18 @@ public APIs and filter behavior; pin the exact version when upgrading.
 
 ## Unreleased
 
+## [1.0.0](https://github.com/comradesharf/diesel-aip-160/compare/v0.1.0-beta.8...v1.0.0) (2026-12-23)
+
+
+### Features
+
+* add built-in and custom filter functions ([#14](https://github.com/comradesharf/diesel-aip-160/issues/14)) ([e287f43](https://github.com/comradesharf/diesel-aip-160/commit/e287f434a489d7c2e8528b5685666a921e8703de))
+
+
+### Bug Fixes
+
+* **release:** align publishing with simple release strategy ([#15](https://github.com/comradesharf/diesel-aip-160/issues/15)) ([5323015](https://github.com/comradesharf/diesel-aip-160/commit/5323015b5c8cb8989cf93dfeed1ea01eaa429407))
+
 ## 0.1.0-beta.8 — 2026-10-18
 
 ### Added
