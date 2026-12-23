@@ -64,3 +64,70 @@ pub trait SearchAdapter<Table> {
     /// Prefix terms are delivered only when `SUPPORTS_PREFIX` is true.
     fn search(value: &crate::search::SearchTerm) -> Result<Predicate<Table>>;
 }
+
+/// Application-owned filter function handler over a model's table.
+/// Selected with model attribute `#[aip160(function_adapter = MyFunctions)]`.
+/// Return `Ok(None)` to fall through to built-in functions; `Err(_)` stops
+/// compilation immediately. Bind all user input and use only trusted SQL
+/// structure/identifiers. Preserve SQL NULL semantics.
+pub trait FunctionAdapter<Table> {
+    /// Opt-in ranked standalone call: `name(args...)`.
+    fn call_query(
+        name: &str,
+        arguments: &[crate::parser::Argument],
+    ) -> Result<Option<crate::ranking::CompiledQueryFilter<Table>>> {
+        Self::call(name, arguments)
+            .map(|predicate| predicate.map(crate::compiler::QueryFilter::predicate))
+    }
+
+    /// Standalone predicate function call: `name(args...)`.
+    fn call(
+        _name: &str,
+        _arguments: &[crate::parser::Argument],
+    ) -> Result<Option<Predicate<Table>>> {
+        Ok(None)
+    }
+
+    /// Opt-in ranked restriction with a function on the left side: `name(args...) op value`.
+    fn compare_query(
+        name: &str,
+        arguments: &[crate::parser::Argument],
+        operator: crate::parser::Comparator,
+        value: &crate::parser::Argument,
+    ) -> Result<Option<crate::ranking::CompiledQueryFilter<Table>>> {
+        Self::compare(name, arguments, operator, value)
+            .map(|predicate| predicate.map(crate::compiler::QueryFilter::predicate))
+    }
+
+    /// Restriction with a function on the left side: `name(args...) op value`.
+    /// Composite right-hand sides are already distributed by the compiler.
+    fn compare(
+        _name: &str,
+        _arguments: &[crate::parser::Argument],
+        _operator: crate::parser::Comparator,
+        _value: &crate::parser::Argument,
+    ) -> Result<Option<Predicate<Table>>> {
+        Ok(None)
+    }
+
+    /// Opt-in ranked restriction with a function on the right side: `field op name(args...)`.
+    fn field_compare_query(
+        field: &str,
+        operator: crate::parser::Comparator,
+        name: &str,
+        arguments: &[crate::parser::Argument],
+    ) -> Result<Option<crate::ranking::CompiledQueryFilter<Table>>> {
+        Self::field_compare(field, operator, name, arguments)
+            .map(|predicate| predicate.map(crate::compiler::QueryFilter::predicate))
+    }
+
+    /// Restriction with a function on the right side: `field op name(args...)`.
+    fn field_compare(
+        _field: &str,
+        _operator: crate::parser::Comparator,
+        _name: &str,
+        _arguments: &[crate::parser::Argument],
+    ) -> Result<Option<Predicate<Table>>> {
+        Ok(None)
+    }
+}

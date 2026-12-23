@@ -24,6 +24,34 @@ pub enum FieldType {
     Custom { nullable: bool },
 }
 
+/// Built-in portable text transform functions supported by the compiler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextFunction {
+    Lower,
+    Upper,
+    Length,
+}
+
+impl TextFunction {
+    /// Filter syntax name of this built-in function.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Lower => "lower",
+            Self::Upper => "upper",
+            Self::Length => "length",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "lower" => Some(Self::Lower),
+            "upper" => Some(Self::Upper),
+            "length" => Some(Self::Length),
+            _ => None,
+        }
+    }
+}
+
 /// Operations required to compile an AIP-160 expression. Native handlers and
 /// comparison adapters receive the original literal spelling and quoting;
 /// search adapters receive explicit search terms.
@@ -54,6 +82,59 @@ pub trait Aip160FilterCompiler {
     /// fields here as well as ordinary text fields. Nontext containment fields
     /// must be omitted unless they deliberately opt into a search adapter.
     fn text_fields(&self) -> &'static [&'static str];
+    /// Native text field names eligible for built-in text functions (`lower`,
+    /// `upper`, `length`, `starts_with`, `ends_with`, `contains`). Defaults to
+    /// `text_fields()`.
+    fn native_text_fields(&self) -> &'static [&'static str] {
+        self.text_fields()
+    }
+    /// Compile a standalone predicate function call: `name(args...)`.
+    /// Return `Ok(None)` to fall through to built-in functions.
+    fn call_function(&self, name: &str, arguments: &[Argument]) -> Result<Option<Self::Predicate>> {
+        let _ = (name, arguments);
+        Ok(None)
+    }
+    /// Compile a restriction with a function on the left side: `name(args...) op value`.
+    /// Composite right-hand sides are already distributed by the compiler.
+    /// Return `Ok(None)` to fall through to built-in functions.
+    fn compare_function(
+        &self,
+        name: &str,
+        arguments: &[Argument],
+        operator: Comparator,
+        value: &Argument,
+    ) -> Result<Option<Self::Predicate>> {
+        let _ = (name, arguments, operator, value);
+        Ok(None)
+    }
+    /// Compile a restriction with a function on the right side: `field op name(args...)`.
+    /// Return `Ok(None)` to fall through to built-in functions.
+    fn field_compare_function(
+        &self,
+        field: &str,
+        operator: Comparator,
+        name: &str,
+        arguments: &[Argument],
+    ) -> Result<Option<Self::Predicate>> {
+        let _ = (field, operator, name, arguments);
+        Ok(None)
+    }
+    /// Backend hook for built-in text transform comparisons (`lower`, `upper`,
+    /// `length`). Defaults to unsupported.
+    fn text_function_compare(
+        &self,
+        field: &str,
+        lhs_function: Option<TextFunction>,
+        operator: Comparator,
+        value: &Value,
+        rhs_function: Option<TextFunction>,
+    ) -> Result<Self::Predicate> {
+        let _ = (field, operator, value);
+        let name = lhs_function
+            .or(rhs_function)
+            .map_or("unknown", TextFunction::name);
+        bail!("unsupported AIP-160 function `{name}`")
+    }
     /// Explicit prefix capability. Global expansion requires every searched field
     /// to support prefixes; global overrides must declare their own capability.
     fn supports_prefix(&self, field: Option<&str>) -> bool {
@@ -99,6 +180,9 @@ pub fn compile<C: Aip160FilterCompiler>(
     source: &str,
     compiler: &C,
 ) -> Result<Option<C::Predicate>> {
+    if let Some(result) = fast_compile(source, compiler)? {
+        return Ok(result);
+    }
     parser::parse_filter(source)?
         .map(|expression| compile_ast(&expression, compiler))
         .transpose()
@@ -163,6 +247,37 @@ pub trait QueryFilterCompiler: Aip160FilterCompiler {
         self.custom_compare(field, operator, value)
             .map(QueryFilter::predicate)
     }
+    /// Compile a standalone predicate function call with optional ranking signals.
+    fn query_call_function(
+        &self,
+        name: &str,
+        arguments: &[Argument],
+    ) -> Result<Option<QueryFilter<Self::Predicate, Self::Signal>>> {
+        self.call_function(name, arguments)
+            .map(|p| p.map(QueryFilter::predicate))
+    }
+    /// Compile a left-side function restriction with optional ranking signals.
+    fn query_compare_function(
+        &self,
+        name: &str,
+        arguments: &[Argument],
+        operator: Comparator,
+        value: &Argument,
+    ) -> Result<Option<QueryFilter<Self::Predicate, Self::Signal>>> {
+        self.compare_function(name, arguments, operator, value)
+            .map(|p| p.map(QueryFilter::predicate))
+    }
+    /// Compile a right-side function restriction with optional ranking signals.
+    fn query_field_compare_function(
+        &self,
+        field: &str,
+        operator: Comparator,
+        name: &str,
+        arguments: &[Argument],
+    ) -> Result<Option<QueryFilter<Self::Predicate, Self::Signal>>> {
+        self.field_compare_function(field, operator, name, arguments)
+            .map(|p| p.map(QueryFilter::predicate))
+    }
     /// Apply an operation-specific policy after negative contributions are removed.
     /// The default retains independent signals exactly as returned by the hooks.
     fn finish_signals(&self, signals: Vec<Self::Signal>) -> Result<Vec<Self::Signal>> {
@@ -191,6 +306,21 @@ pub fn compile_query<C: QueryFilterCompiler>(
     source: &str,
     compiler: &C,
 ) -> Result<Option<QueryFilter<C::Predicate, C::Signal>>> {
+    if let Some(result) = fast_compile(source, &WithSignals(compiler))? {
+        return result
+            .map(|result| {
+                let signals = result
+                    .signals
+                    .into_iter()
+                    .filter_map(|(positive, signal)| positive.then_some(signal))
+                    .collect();
+                Ok(QueryFilter {
+                    predicate: result.predicate,
+                    signals: compiler.finish_signals(signals)?,
+                })
+            })
+            .transpose();
+    }
     let expression = parser::parse_filter(source)?;
     expression
         .as_ref()
@@ -241,6 +371,48 @@ impl<C: QueryFilterCompiler> Aip160FilterCompiler for WithSignals<'_, C> {
     }
     fn text_fields(&self) -> &'static [&'static str] {
         self.0.text_fields()
+    }
+    fn native_text_fields(&self) -> &'static [&'static str] {
+        self.0.native_text_fields()
+    }
+    fn call_function(&self, name: &str, arguments: &[Argument]) -> Result<Option<Self::Predicate>> {
+        self.0
+            .query_call_function(name, arguments)
+            .map(|p| p.map(mark_positive))
+    }
+    fn compare_function(
+        &self,
+        name: &str,
+        arguments: &[Argument],
+        operator: Comparator,
+        value: &Argument,
+    ) -> Result<Option<Self::Predicate>> {
+        self.0
+            .query_compare_function(name, arguments, operator, value)
+            .map(|p| p.map(mark_positive))
+    }
+    fn field_compare_function(
+        &self,
+        field: &str,
+        operator: Comparator,
+        name: &str,
+        arguments: &[Argument],
+    ) -> Result<Option<Self::Predicate>> {
+        self.0
+            .query_field_compare_function(field, operator, name, arguments)
+            .map(|p| p.map(mark_positive))
+    }
+    fn text_function_compare(
+        &self,
+        field: &str,
+        lhs_function: Option<TextFunction>,
+        operator: Comparator,
+        value: &Value,
+        rhs_function: Option<TextFunction>,
+    ) -> Result<Self::Predicate> {
+        self.0
+            .text_function_compare(field, lhs_function, operator, value, rhs_function)
+            .map(QueryFilter::predicate)
     }
     fn ilike(&self, f: &str, p: String) -> Result<Self::Predicate> {
         self.0.ilike(f, p).map(QueryFilter::predicate)
@@ -301,10 +473,22 @@ fn search<C: Aip160FilterCompiler>(
     }
 }
 
+enum RestrictionTarget<'a> {
+    Field {
+        field: &'a str,
+        operator: Comparator,
+    },
+    Function {
+        name: &'a str,
+        arguments: &'a [Argument],
+        operator: Comparator,
+    },
+}
+
 fn compile_expression<C: Aip160FilterCompiler>(
     expression: &Expression,
     compiler: &C,
-    restriction: Option<(&str, Comparator)>,
+    restriction: Option<&RestrictionTarget<'_>>,
 ) -> Result<C::Predicate> {
     match expression {
         Expression::Search { field, term } => {
@@ -343,27 +527,742 @@ fn compile_expression<C: Aip160FilterCompiler>(
                 restriction.is_none(),
                 "a comparison's right side accepts only literals and logical operators"
             );
-            let field = field_name(left)?;
-            // Validate even for composite arguments, so unknown fields fail consistently.
-            compiler.field_type(&field)?;
-            match right {
-                Argument::Comparable(value) => {
-                    compare(compiler, &field, *operator, &literal(value)?)
+            match left {
+                Comparable::Member(_) => {
+                    let field = field_name(left)?;
+                    // Validate even for composite arguments, so unknown fields fail consistently.
+                    compiler.field_type(&field)?;
+                    match right {
+                        Argument::Comparable(Comparable::Function { name, arguments }) => {
+                            dispatch_field_compare_function(
+                                compiler, &field, *operator, name, arguments,
+                            )
+                        }
+                        Argument::Comparable(value) => {
+                            compare(compiler, &field, *operator, &literal(value)?)
+                        }
+                        Argument::Composite(expression) => {
+                            let target = RestrictionTarget::Field {
+                                field: &field,
+                                operator: *operator,
+                            };
+                            compile_expression(expression, compiler, Some(&target))
+                        }
+                    }
                 }
-                Argument::Composite(expression) => {
-                    compile_expression(expression, compiler, Some((&field, *operator)))
-                }
+                Comparable::Function { name, arguments } => match right {
+                    Argument::Comparable(_) => {
+                        dispatch_compare_function(compiler, name, arguments, *operator, right)
+                    }
+                    Argument::Composite(expression) => {
+                        let target = RestrictionTarget::Function {
+                            name,
+                            arguments,
+                            operator: *operator,
+                        };
+                        compile_expression(expression, compiler, Some(&target))
+                    }
+                },
             }
         }
-        Expression::Global(value) => {
-            let value = literal(value)?;
-            if let Some((field, operator)) = restriction {
-                compare(compiler, field, operator, &value)
+        Expression::Global(comparable) => match comparable {
+            Comparable::Function { name, arguments } => match restriction {
+                Some(RestrictionTarget::Field { field, operator }) => {
+                    dispatch_field_compare_function(compiler, field, *operator, name, arguments)
+                }
+                Some(RestrictionTarget::Function {
+                    name: lhs_name,
+                    arguments: lhs_args,
+                    operator,
+                }) => {
+                    let right = Argument::Comparable(comparable.clone());
+                    dispatch_compare_function(compiler, lhs_name, lhs_args, *operator, &right)
+                }
+                None => dispatch_call_function(compiler, name, arguments),
+            },
+            Comparable::Member(_) => {
+                let value = literal(comparable)?;
+                match restriction {
+                    Some(RestrictionTarget::Field { field, operator }) => {
+                        compare(compiler, field, *operator, &value)
+                    }
+                    Some(RestrictionTarget::Function {
+                        name,
+                        arguments,
+                        operator,
+                    }) => {
+                        let right = Argument::Comparable(comparable.clone());
+                        dispatch_compare_function(compiler, name, arguments, *operator, &right)
+                    }
+                    None => {
+                        // Bare true, false and null remain search terms.
+                        search(compiler, None, &SearchTerm::from_literal(&value)?)
+                    }
+                }
+            }
+        },
+    }
+}
+
+fn dispatch_call_function<C: Aip160FilterCompiler>(
+    compiler: &C,
+    name: &str,
+    arguments: &[Argument],
+) -> Result<C::Predicate> {
+    if let Some(predicate) = compiler.call_function(name, arguments)? {
+        return Ok(predicate);
+    }
+    if let Some(predicate) = builtin_call(compiler, name, arguments)? {
+        return Ok(predicate);
+    }
+    bail!("unsupported AIP-160 function `{name}`")
+}
+
+fn dispatch_compare_function<C: Aip160FilterCompiler>(
+    compiler: &C,
+    name: &str,
+    arguments: &[Argument],
+    operator: Comparator,
+    value: &Argument,
+) -> Result<C::Predicate> {
+    if let Some(predicate) = compiler.compare_function(name, arguments, operator, value)? {
+        return Ok(predicate);
+    }
+    if let Some(predicate) = builtin_compare_function(compiler, name, arguments, operator, value)? {
+        return Ok(predicate);
+    }
+    bail!("unsupported AIP-160 function `{name}`")
+}
+
+fn dispatch_field_compare_function<C: Aip160FilterCompiler>(
+    compiler: &C,
+    field: &str,
+    operator: Comparator,
+    name: &str,
+    arguments: &[Argument],
+) -> Result<C::Predicate> {
+    if let Some(predicate) = compiler.field_compare_function(field, operator, name, arguments)? {
+        return Ok(predicate);
+    }
+    if let Some(predicate) =
+        builtin_field_compare_function(compiler, field, operator, name, arguments)?
+    {
+        return Ok(predicate);
+    }
+    bail!("unsupported AIP-160 function `{name}`")
+}
+
+fn require_native_text_arg<C: Aip160FilterCompiler>(
+    compiler: &C,
+    fn_name: &str,
+    argument: &Argument,
+) -> Result<String> {
+    let Argument::Comparable(comparable) = argument else {
+        bail!("`{fn_name}()` requires a field name argument");
+    };
+    let field = field_name(comparable)?;
+    compiler.field_type(&field)?;
+    ensure!(
+        compiler.native_text_fields().contains(&field.as_str()),
+        "`{fn_name}()` requires a native text field; `{field}` is not a native text field"
+    );
+    Ok(field)
+}
+
+fn require_literal_arg(fn_name: &str, argument: &Argument) -> Result<Value> {
+    let Argument::Comparable(comparable) = argument else {
+        bail!("`{fn_name}()` requires a literal argument");
+    };
+    literal(comparable)
+}
+
+fn builtin_call<C: Aip160FilterCompiler>(
+    compiler: &C,
+    name: &str,
+    arguments: &[Argument],
+) -> Result<Option<C::Predicate>> {
+    let kind = match name {
+        "starts_with" => 0,
+        "ends_with" => 1,
+        "contains" => 2,
+        _ => return Ok(None),
+    };
+    ensure!(
+        arguments.len() == 2,
+        "`{name}()` expects exactly 2 arguments (field, literal)"
+    );
+    let field = require_native_text_arg(compiler, name, &arguments[0])?;
+    let value = require_literal_arg(name, &arguments[1])?;
+    let pattern = match kind {
+        0 => prefix_pattern(&value.text),
+        1 => suffix_pattern(&value.text),
+        _ => substring_pattern(&value.text),
+    };
+    compiler.ilike(&field, pattern).map(Some)
+}
+
+fn builtin_compare_function<C: Aip160FilterCompiler>(
+    compiler: &C,
+    name: &str,
+    arguments: &[Argument],
+    operator: Comparator,
+    value: &Argument,
+) -> Result<Option<C::Predicate>> {
+    let Some(lhs_fn) = TextFunction::from_name(name) else {
+        return Ok(None);
+    };
+    ensure!(
+        arguments.len() == 1,
+        "`{name}()` expects exactly 1 argument (field)"
+    );
+    let field = require_native_text_arg(compiler, name, &arguments[0])?;
+    let (rhs_val, rhs_fn) = match value {
+        Argument::Comparable(Comparable::Member(_)) => (require_literal_arg(name, value)?, None),
+        Argument::Comparable(Comparable::Function {
+            name: rname,
+            arguments: rargs,
+        }) => {
+            let Some(rhs_fn) = TextFunction::from_name(rname)
+                .filter(|f| matches!(f, TextFunction::Lower | TextFunction::Upper))
+            else {
+                bail!("unsupported AIP-160 function `{rname}`");
+            };
+            ensure!(
+                lhs_fn != TextFunction::Length,
+                "length() comparison accepts only integer literals"
+            );
+            ensure!(
+                rargs.len() == 1,
+                "`{rname}()` expects exactly 1 argument (literal)"
+            );
+            (require_literal_arg(rname, &rargs[0])?, Some(rhs_fn))
+        }
+        Argument::Composite(_) => bail!("unexpected composite argument"),
+    };
+    compiler
+        .text_function_compare(&field, Some(lhs_fn), operator, &rhs_val, rhs_fn)
+        .map(Some)
+}
+
+fn builtin_field_compare_function<C: Aip160FilterCompiler>(
+    compiler: &C,
+    field: &str,
+    operator: Comparator,
+    name: &str,
+    arguments: &[Argument],
+) -> Result<Option<C::Predicate>> {
+    let Some(rhs_fn) = TextFunction::from_name(name)
+        .filter(|f| matches!(f, TextFunction::Lower | TextFunction::Upper))
+    else {
+        return Ok(None);
+    };
+    ensure!(
+        compiler.native_text_fields().contains(&field),
+        "`{name}()` comparison requires a native text field; `{field}` is not a native text field"
+    );
+    ensure!(
+        arguments.len() == 1,
+        "`{name}()` expects exactly 1 argument (literal)"
+    );
+    let rhs_val = require_literal_arg(name, &arguments[0])?;
+    compiler
+        .text_function_compare(field, None, operator, &rhs_val, Some(rhs_fn))
+        .map(Some)
+}
+
+// Single-pass zero-AST compiler for the common case:
+// flat AND/OR/NOT/parenthesized comparisons with unescaped single-segment tokens.
+// Returns Ok(None) to fall back to the full parser whenever it encounters
+// dots, escapes, function calls, or anything unexpected.
+fn fast_compile<C: Aip160FilterCompiler>(
+    source: &str,
+    compiler: &C,
+) -> Result<Option<Option<C::Predicate>>> {
+    if source.len() > parser::MAX_FILTER_BYTES {
+        return Ok(None);
+    }
+    let bytes = source.as_bytes();
+    let mut cursor = FastCursor {
+        source,
+        bytes,
+        pos: 0,
+        tokens: 0,
+    };
+    cursor.skip_ws();
+    if cursor.pos == bytes.len() {
+        return Ok(Some(None));
+    }
+    let Some(expr) = cursor.expression(compiler, 0) else {
+        return Ok(None);
+    };
+    cursor.skip_ws();
+    if cursor.pos != bytes.len() {
+        return Ok(None);
+    }
+    Ok(Some(Some(expr)))
+}
+
+struct FastCursor<'a> {
+    source: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+    tokens: usize,
+}
+
+#[derive(Clone, Copy)]
+struct FastToken<'a> {
+    text: &'a str,
+    quoted: bool,
+    start: usize,
+    end: usize,
+}
+
+impl<'a> FastCursor<'a> {
+    #[inline]
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    #[inline]
+    fn bump_token(&mut self) -> bool {
+        self.tokens += 1;
+        self.tokens <= parser::MAX_TOKENS
+    }
+
+    #[inline]
+    fn peek_byte(&self) -> Option<u8> {
+        let mut p = self.pos;
+        while p < self.bytes.len() && self.bytes[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        self.bytes.get(p).copied()
+    }
+
+    #[inline]
+    fn next_value(&mut self) -> Option<FastToken<'a>> {
+        let ws_start = self.pos;
+        self.skip_ws();
+        let start = self.pos;
+        let &b = self.bytes.get(start)?;
+        if b < 0x20 || b == 0x7f || !self.bump_token() {
+            return None;
+        }
+        let _ = ws_start;
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            let mut p = start + 1;
+            while p < self.bytes.len() {
+                let c = self.bytes[p];
+                if c == quote {
+                    let text = &self.source[start + 1..p];
+                    self.pos = p + 1;
+                    return Some(FastToken {
+                        text,
+                        quoted: true,
+                        start,
+                        end: self.pos,
+                    });
+                }
+                if c == b'\\' || c < 0x20 || c == 0x7f {
+                    return None;
+                }
+                p += 1;
+            }
+            None
+        } else {
+            if matches!(
+                b,
+                b'(' | b')'
+                    | b'.'
+                    | b','
+                    | b':'
+                    | b'='
+                    | b'<'
+                    | b'>'
+                    | b'!'
+                    | b'&'
+                    | b'|'
+                    | b'['
+                    | b']'
+                    | b'\\'
+            ) {
+                return None;
+            }
+            let mut p = start;
+            while p < self.bytes.len() {
+                let c = self.bytes[p];
+                if c >= 0x80 || c <= 0x20 || c == 0x7f {
+                    if c >= 0x80 {
+                        return None;
+                    }
+                    break;
+                }
+                if matches!(
+                    c,
+                    b'(' | b')'
+                        | b'.'
+                        | b','
+                        | b':'
+                        | b'='
+                        | b'<'
+                        | b'>'
+                        | b'!'
+                        | b'"'
+                        | b'\''
+                        | b'&'
+                        | b'|'
+                        | b'['
+                        | b']'
+                        | b'\\'
+                ) {
+                    break;
+                }
+                p += 1;
+            }
+            self.pos = p;
+            Some(FastToken {
+                text: &self.source[start..p],
+                quoted: false,
+                start,
+                end: p,
+            })
+        }
+    }
+
+    #[inline]
+    fn next_comparator(&mut self) -> Option<Comparator> {
+        let saved = self.pos;
+        self.skip_ws();
+        let &b = self.bytes.get(self.pos)?;
+        let op = match b {
+            b':' => {
+                self.pos += 1;
+                Comparator::Has
+            }
+            b'=' => {
+                if self.bytes.get(self.pos + 1) == Some(&b'=') {
+                    self.pos = saved;
+                    return None;
+                }
+                self.pos += 1;
+                Comparator::Equal
+            }
+            b'<' => {
+                if self.bytes.get(self.pos + 1) == Some(&b'=') {
+                    self.pos += 2;
+                    Comparator::LessThanOrEqual
+                } else {
+                    self.pos += 1;
+                    Comparator::LessThan
+                }
+            }
+            b'>' => {
+                if self.bytes.get(self.pos + 1) == Some(&b'=') {
+                    self.pos += 2;
+                    Comparator::GreaterThanOrEqual
+                } else {
+                    self.pos += 1;
+                    Comparator::GreaterThan
+                }
+            }
+            b'!' if self.bytes.get(self.pos + 1) == Some(&b'=') => {
+                self.pos += 2;
+                Comparator::NotEqual
+            }
+            _ => {
+                self.pos = saved;
+                return None;
+            }
+        };
+        if !self.bump_token() {
+            self.pos = saved;
+            return None;
+        }
+        Some(op)
+    }
+
+    #[inline]
+    fn consume_char(&mut self, ch: u8) -> bool {
+        let saved = self.pos;
+        self.skip_ws();
+        if self.bytes.get(self.pos) == Some(&ch) && self.bump_token() {
+            self.pos += 1;
+            true
+        } else {
+            self.pos = saved;
+            false
+        }
+    }
+
+    #[inline]
+    fn peek_keyword(&mut self, kw: &str) -> bool {
+        let saved = self.pos;
+        let saved_tokens = self.tokens;
+        let Some(tok) = self.next_value() else {
+            self.pos = saved;
+            self.tokens = saved_tokens;
+            return false;
+        };
+        if !tok.quoted
+            && tok.text == kw
+            && tok.start > saved
+            && self
+                .bytes
+                .get(self.pos)
+                .is_some_and(|b| b.is_ascii_whitespace())
+        {
+            true
+        } else {
+            self.pos = saved;
+            self.tokens = saved_tokens;
+            false
+        }
+    }
+
+    fn expression<C: Aip160FilterCompiler>(
+        &mut self,
+        compiler: &C,
+        depth: usize,
+    ) -> Option<C::Predicate> {
+        if depth > parser::MAX_NESTING {
+            return None;
+        }
+        let mut left = self.factor(compiler, depth)?;
+        loop {
+            let saved = self.pos;
+            let saved_tokens = self.tokens;
+            if self.peek_keyword("AND") {
+                let right = self.factor(compiler, depth)?;
+                left = compiler.and(left, right);
+                continue;
+            }
+            let Some(next) = self.peek_byte() else {
+                break;
+            };
+            if next == b')' {
+                break;
+            }
+            // Implicit AND requires whitespace separation.
+            self.skip_ws();
+            if self.pos == saved {
+                self.tokens = saved_tokens;
+                return None;
+            }
+            let right = self.factor(compiler, depth)?;
+            left = compiler.and(left, right);
+        }
+        Some(left)
+    }
+
+    fn factor<C: Aip160FilterCompiler>(
+        &mut self,
+        compiler: &C,
+        depth: usize,
+    ) -> Option<C::Predicate> {
+        let mut left = self.term(compiler, depth)?;
+        while self.peek_keyword("OR") {
+            let right = self.term(compiler, depth)?;
+            left = compiler.or(left, right);
+        }
+        Some(left)
+    }
+
+    fn term<C: Aip160FilterCompiler>(
+        &mut self,
+        compiler: &C,
+        depth: usize,
+    ) -> Option<C::Predicate> {
+        let saved = self.pos;
+        let saved_tokens = self.tokens;
+        let negate = if let Some(tok) = self.next_value() {
+            if !tok.quoted && tok.text == "NOT" {
+                if !self
+                    .bytes
+                    .get(self.pos)
+                    .is_some_and(|b| b.is_ascii_whitespace())
+                {
+                    return None;
+                }
+                true
             } else {
-                // Bare true, false and null remain search terms.
-                search(compiler, None, &SearchTerm::from_literal(&value)?)
+                self.pos = saved;
+                self.tokens = saved_tokens;
+                self.consume_char(b'-')
             }
+        } else {
+            self.pos = saved;
+            self.tokens = saved_tokens;
+            self.consume_char(b'-')
+        };
+
+        let pred = if self.consume_char(b'(') {
+            let inner = self.expression(compiler, depth + 1)?;
+            if !self.consume_char(b')') {
+                return None;
+            }
+            inner
+        } else {
+            let first = self.next_value()?;
+            if !first.quoted && matches!(first.text, "AND" | "OR" | "NOT") {
+                return None;
+            }
+            // Any dot or function call falls back to the full parser.
+            if self
+                .bytes
+                .get(self.pos)
+                .is_some_and(|&b| b == b'.' || b == b'(')
+            {
+                return None;
+            }
+            let _ = first.end;
+            if let Some(op) = self.next_comparator() {
+                if first.quoted || !parser::valid_name(first.text) {
+                    return None;
+                }
+                if compiler.field_type(first.text).is_err() {
+                    return None;
+                }
+                if self.consume_char(b'(') {
+                    let inner = self.composite_for_field(compiler, first.text, op, depth + 1)?;
+                    if !self.consume_char(b')') {
+                        return None;
+                    }
+                    inner
+                } else {
+                    let val_tok = self.next_value()?;
+                    if !val_tok.quoted && matches!(val_tok.text, "AND" | "OR" | "NOT") {
+                        return None;
+                    }
+                    if self
+                        .bytes
+                        .get(self.pos)
+                        .is_some_and(|&b| b == b'.' || b == b'(')
+                    {
+                        return None;
+                    }
+                    let val = Value {
+                        text: val_tok.text.to_owned(),
+                        quoted: val_tok.quoted,
+                    };
+                    compare(compiler, first.text, op, &val).ok()?
+                }
+            } else {
+                let val = Value {
+                    text: first.text.to_owned(),
+                    quoted: first.quoted,
+                };
+                let term = SearchTerm::from_literal(&val).ok()?;
+                search(compiler, None, &term).ok()?
+            }
+        };
+        Some(if negate { compiler.not(pred) } else { pred })
+    }
+
+    fn composite_for_field<C: Aip160FilterCompiler>(
+        &mut self,
+        compiler: &C,
+        field: &str,
+        op: Comparator,
+        depth: usize,
+    ) -> Option<C::Predicate> {
+        if depth > parser::MAX_NESTING {
+            return None;
         }
+        let mut left = self.composite_factor(compiler, field, op, depth)?;
+        loop {
+            let saved = self.pos;
+            let saved_tokens = self.tokens;
+            if self.peek_keyword("AND") {
+                let right = self.composite_factor(compiler, field, op, depth)?;
+                left = compiler.and(left, right);
+                continue;
+            }
+            let next = self.peek_byte()?;
+            if next == b')' {
+                break;
+            }
+            self.skip_ws();
+            if self.pos == saved {
+                self.tokens = saved_tokens;
+                return None;
+            }
+            let right = self.composite_factor(compiler, field, op, depth)?;
+            left = compiler.and(left, right);
+        }
+        Some(left)
+    }
+
+    fn composite_factor<C: Aip160FilterCompiler>(
+        &mut self,
+        compiler: &C,
+        field: &str,
+        op: Comparator,
+        depth: usize,
+    ) -> Option<C::Predicate> {
+        let mut left = self.composite_term(compiler, field, op, depth)?;
+        while self.peek_keyword("OR") {
+            let right = self.composite_term(compiler, field, op, depth)?;
+            left = compiler.or(left, right);
+        }
+        Some(left)
+    }
+
+    fn composite_term<C: Aip160FilterCompiler>(
+        &mut self,
+        compiler: &C,
+        field: &str,
+        op: Comparator,
+        depth: usize,
+    ) -> Option<C::Predicate> {
+        let saved = self.pos;
+        let saved_tokens = self.tokens;
+        let negate = if let Some(tok) = self.next_value() {
+            if !tok.quoted && tok.text == "NOT" {
+                if !self
+                    .bytes
+                    .get(self.pos)
+                    .is_some_and(|b| b.is_ascii_whitespace())
+                {
+                    return None;
+                }
+                true
+            } else {
+                self.pos = saved;
+                self.tokens = saved_tokens;
+                self.consume_char(b'-')
+            }
+        } else {
+            self.pos = saved;
+            self.tokens = saved_tokens;
+            self.consume_char(b'-')
+        };
+        let pred = if self.consume_char(b'(') {
+            let inner = self.composite_for_field(compiler, field, op, depth + 1)?;
+            if !self.consume_char(b')') {
+                return None;
+            }
+            inner
+        } else {
+            let val_tok = self.next_value()?;
+            if !val_tok.quoted && matches!(val_tok.text, "AND" | "OR" | "NOT") {
+                return None;
+            }
+            if self
+                .bytes
+                .get(self.pos)
+                .is_some_and(|&b| b == b'.' || b == b'(')
+            {
+                return None;
+            }
+            let val = Value {
+                text: val_tok.text.to_owned(),
+                quoted: val_tok.quoted,
+            };
+            compare(compiler, field, op, &val).ok()?
+        };
+        Some(if negate { compiler.not(pred) } else { pred })
     }
 }
 
@@ -399,6 +1298,9 @@ fn literal(comparable: &Comparable) -> Result<Value> {
                 parts.len() == 1 || parts.iter().all(|part| !part.quoted),
                 "a literal cannot traverse a quoted value"
             );
+            if parts.len() == 1 {
+                return Ok(parts[0].clone());
+            }
             Ok(Value {
                 text: parts
                     .iter()
@@ -471,12 +1373,35 @@ pub fn search_pattern(value: &str) -> String {
     substring_pattern(value)
 }
 
+fn escape_like(value: &str, leading_wildcard: bool, trailing_wildcard: bool) -> String {
+    let mut out = String::with_capacity(
+        value.len() + usize::from(leading_wildcard) + usize::from(trailing_wildcard) + 2,
+    );
+    if leading_wildcard {
+        out.push('%');
+    }
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    if trailing_wildcard {
+        out.push('%');
+    }
+    out
+}
+
 pub(crate) fn substring_pattern(value: &str) -> String {
-    let escaped = value
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
-    format!("%{escaped}%")
+    escape_like(value, true, true)
+}
+
+pub(crate) fn prefix_pattern(value: &str) -> String {
+    escape_like(value, false, true)
+}
+
+pub(crate) fn suffix_pattern(value: &str) -> String {
+    escape_like(value, true, false)
 }
 
 #[cfg(test)]

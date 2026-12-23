@@ -112,9 +112,42 @@ Unquoted `null` has NULL semantics for nullable scalar fields; `note="null"`
 matches the literal string instead. SQL NULL behavior still applies when
 negating predicates over nullable columns.
 
-This is AIP-160 filter syntax: CEL operators such as `==` and `&&`, function
-calls, and field-to-field comparisons are unsupported. For example,
-`name=note` compares the name to the literal text `note`.
+This is AIP-160 filter syntax: CEL operators such as `==` and `&&` and
+field-to-field comparisons are unsupported. For example, `name=note` compares
+the name to the literal text `note`.
+
+## Functions
+
+Filter functions are supported in standalone predicate position (`fn(args...)`),
+restriction left-hand side (`fn(args...) op val`, with automatic distribution
+over composite right-hand sides like `lower(name) = (alice OR bob)`),
+restriction right-hand side (`field op fn(args...)`), and nested calls.
+
+### Built-in text functions
+
+Derived models enable these portable built-in functions on registered **native
+text fields** by default (unknown, skipped, custom-adapter, and non-text fields
+are rejected):
+
+| Function | Example | SQL semantics |
+| --- | --- | --- |
+| `starts_with(field, lit)` | `starts_with(name, "Al")` | Case-insensitive escaped `LIKE` prefix match (`lower(col) LIKE lower('%...')`); SQL `NULL` preserved |
+| `ends_with(field, lit)` | `ends_with(name, "ce")` | Case-insensitive escaped `LIKE` suffix match; SQL `NULL` preserved |
+| `contains(field, lit)` | `contains(bio, "rust")` | Case-insensitive escaped `LIKE` substring match; SQL `NULL` preserved |
+| `lower(field)` | `lower(name) = "alice"` / `lower(name) = lower("Alice")` / `name = lower("Alice")` | `lower(...)` comparison (`=`/`!=` with unquoted `null` checks SQL `IS NULL` / `IS NOT NULL`) |
+| `upper(field)` | `upper(name) = "ALICE"` / `upper(name) = upper("alice")` | `upper(...)` comparison (`=`/`!=` with unquoted `null` checks SQL `IS NULL` / `IS NOT NULL`) |
+| `length(field)` | `length(name) >= 5` | `CHAR_LENGTH(col)` on MySQL; `length(col)` on PostgreSQL and SQLite; accepts unquoted integer literal (or `null` for `=`/`!=` on nullable text) |
+
+### Custom `FunctionAdapter`
+
+Register a single model-level adapter with `#[aip160(function_adapter = MyFunctions)]`
+implementing `diesel_aip_160::FunctionAdapter<table::table>`:
+
+- The adapter runs **before** built-in functions and can override them.
+- Return `Ok(None)` to fall through to built-in functions; `Err(_)` fails immediately.
+- Implement `call_query`, `compare_query`, or `field_compare_query` to emit
+  opt-in ranking signals via `compile_query_filter` (negated signals are dropped
+  under odd `NOT` polarity).
 
 ### Choose syntax by data type
 

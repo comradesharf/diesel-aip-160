@@ -10,19 +10,27 @@ use field_options::{FieldOptions, Search, field_options};
 
 pub(super) fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let mut global_search = None;
+    let mut function_adapter = None;
     for attribute in &input.attrs {
         if attribute.path().is_ident("aip160") {
             attribute.parse_nested_meta(|meta| {
-                if !meta.path.is_ident("global_search_adapter") {
-                    return Err(
-                        meta.error("expected global_search_adapter = path::Adapter on a model")
-                    );
+                if meta.path.is_ident("global_search_adapter") {
+                    if global_search.is_some() {
+                        return Err(meta.error("duplicate global_search_adapter"));
+                    }
+                    global_search = Some(meta.value()?.parse::<syn::Path>()?);
+                    Ok(())
+                } else if meta.path.is_ident("function_adapter") {
+                    if function_adapter.is_some() {
+                        return Err(meta.error("duplicate function_adapter"));
+                    }
+                    function_adapter = Some(meta.value()?.parse::<syn::Path>()?);
+                    Ok(())
+                } else {
+                    Err(meta.error(
+                        "expected global_search_adapter = path::Adapter or function_adapter = path::Adapter on a model",
+                    ))
                 }
-                if global_search.is_some() {
-                    return Err(meta.error("duplicate global_search_adapter"));
-                }
-                global_search = Some(meta.value()?.parse::<syn::Path>()?);
-                Ok(())
             })?;
         }
     }
@@ -59,6 +67,8 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream
     let mut natives = Vec::new();
     let mut customs = Vec::new();
     let mut texts = Vec::new();
+    let mut native_texts = Vec::new();
+    let mut text_fn_arms = Vec::new();
     let mut ilikes = Vec::new();
     let mut searches = Vec::new();
     let mut prefixes = Vec::new();
@@ -108,8 +118,12 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream
             searches.push(quote!(#name => ::diesel_aip_160::search::postgres::#function(#target, #configuration, value),));
             query_searches.push(quote!(#name => ::diesel_aip_160::search::postgres::#query_function(#target, #configuration, value),));
             texts.push(quote!(fields.push(#name);));
+            if adapter.is_none() {
+                native_texts.push(quote!(fields.push(#name);));
+            }
         } else if adapter.is_none() {
             texts.push(quote!(if <#ty>::__aip160_is_text(#column) { fields.push(#name); }));
+            native_texts.push(quote!(if <#ty>::__aip160_is_text(#column) { fields.push(#name); }));
         }
         if let Some(adapter) = adapter {
             types.push(quote!(if field == #name { return Ok(::diesel_aip_160::compiler::FieldType::Custom { nullable: #nullable }); }));
@@ -124,6 +138,7 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream
             }),
         );
         ilikes.push(quote!(#name => <#ty>::__aip160_like(#column, pattern, true),));
+        text_fn_arms.push(quote!(#name => <#ty>::__aip160_text_function_compare(#column, field, #name, lhs_function, operator, value, rhs_function),));
     }
     let global_prefix = if let Some(adapter) = &global_search {
         quote!(<#adapter as ::diesel_aip_160::diesel_helpers::SearchAdapter<#table::table>>::SUPPORTS_PREFIX)
@@ -144,6 +159,60 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream
     let global_search = global_search.map(|adapter| quote! {
         fn global_search(&self, value: &::diesel_aip_160::search::SearchTerm) -> ::diesel_aip_160::anyhow::Result<Self::Predicate> {
             <#adapter as ::diesel_aip_160::diesel_helpers::SearchAdapter<#table::table>>::search(value)
+        }
+    });
+    let query_function_methods = function_adapter.as_ref().map(|adapter| quote! {
+        fn query_call_function(
+            &self,
+            name: &str,
+            arguments: &[::diesel_aip_160::parser::Argument],
+        ) -> ::diesel_aip_160::anyhow::Result<Option<::diesel_aip_160::ranking::CompiledQueryFilter<#table::table>>> {
+            <#adapter as ::diesel_aip_160::diesel_helpers::FunctionAdapter<#table::table>>::call_query(name, arguments)
+        }
+        fn query_compare_function(
+            &self,
+            name: &str,
+            arguments: &[::diesel_aip_160::parser::Argument],
+            operator: ::diesel_aip_160::parser::Comparator,
+            value: &::diesel_aip_160::parser::Argument,
+        ) -> ::diesel_aip_160::anyhow::Result<Option<::diesel_aip_160::ranking::CompiledQueryFilter<#table::table>>> {
+            <#adapter as ::diesel_aip_160::diesel_helpers::FunctionAdapter<#table::table>>::compare_query(name, arguments, operator, value)
+        }
+        fn query_field_compare_function(
+            &self,
+            field: &str,
+            operator: ::diesel_aip_160::parser::Comparator,
+            name: &str,
+            arguments: &[::diesel_aip_160::parser::Argument],
+        ) -> ::diesel_aip_160::anyhow::Result<Option<::diesel_aip_160::ranking::CompiledQueryFilter<#table::table>>> {
+            <#adapter as ::diesel_aip_160::diesel_helpers::FunctionAdapter<#table::table>>::field_compare_query(field, operator, name, arguments)
+        }
+    });
+    let function_methods = function_adapter.as_ref().map(|adapter| quote! {
+        fn call_function(
+            &self,
+            name: &str,
+            arguments: &[::diesel_aip_160::parser::Argument],
+        ) -> ::diesel_aip_160::anyhow::Result<Option<Self::Predicate>> {
+            <#adapter as ::diesel_aip_160::diesel_helpers::FunctionAdapter<#table::table>>::call(name, arguments)
+        }
+        fn compare_function(
+            &self,
+            name: &str,
+            arguments: &[::diesel_aip_160::parser::Argument],
+            operator: ::diesel_aip_160::parser::Comparator,
+            value: &::diesel_aip_160::parser::Argument,
+        ) -> ::diesel_aip_160::anyhow::Result<Option<Self::Predicate>> {
+            <#adapter as ::diesel_aip_160::diesel_helpers::FunctionAdapter<#table::table>>::compare(name, arguments, operator, value)
+        }
+        fn field_compare_function(
+            &self,
+            field: &str,
+            operator: ::diesel_aip_160::parser::Comparator,
+            name: &str,
+            arguments: &[::diesel_aip_160::parser::Argument],
+        ) -> ::diesel_aip_160::anyhow::Result<Option<Self::Predicate>> {
+            <#adapter as ::diesel_aip_160::diesel_helpers::FunctionAdapter<#table::table>>::field_compare(field, operator, name, arguments)
         }
     });
     let backend_check =
@@ -178,6 +247,7 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream
             fn query_custom_compare(&self, field: &str, operator: ::diesel_aip_160::compiler::ComparisonOperator, value: &::diesel_aip_160::parser::Value) -> ::diesel_aip_160::anyhow::Result<::diesel_aip_160::ranking::CompiledQueryFilter<#table::table>> {
                 match field { #(#query_customs)* _ => ::diesel_aip_160::anyhow::bail!("unknown adapter field `{field}`"), }
             }
+            #query_function_methods
             fn finish_signals(&self, signals: Vec<Self::Signal>) -> ::diesel_aip_160::anyhow::Result<Vec<Self::Signal>> {
                 Ok(::diesel_aip_160::search::finish_signals(signals))
             }
@@ -220,6 +290,25 @@ pub(super) fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream
                 use ::diesel_aip_160::native::FilterField as _;
                 static FIELDS: ::std::sync::OnceLock<Vec<&'static str>> = ::std::sync::OnceLock::new();
                 FIELDS.get_or_init(|| { let mut fields = Vec::new(); #(#texts)* fields }).as_slice()
+            }
+            fn native_text_fields(&self) -> &'static [&'static str] {
+                #[allow(unused_imports)]
+                use ::diesel_aip_160::native::FilterField as _;
+                static FIELDS: ::std::sync::OnceLock<Vec<&'static str>> = ::std::sync::OnceLock::new();
+                FIELDS.get_or_init(|| { let mut fields = Vec::new(); #(#native_texts)* fields }).as_slice()
+            }
+            #function_methods
+            fn text_function_compare(
+                &self,
+                field: &str,
+                lhs_function: Option<::diesel_aip_160::compiler::TextFunction>,
+                operator: ::diesel_aip_160::parser::Comparator,
+                value: &::diesel_aip_160::parser::Value,
+                rhs_function: Option<::diesel_aip_160::compiler::TextFunction>,
+            ) -> ::diesel_aip_160::anyhow::Result<Self::Predicate> {
+                #[allow(unused_imports)]
+                use ::diesel_aip_160::native::FilterField as _;
+                match field { #(#text_fn_arms)* _ => ::diesel_aip_160::anyhow::bail!("unknown native text field `{field}`"), }
             }
             fn ilike(&self, field: &str, pattern: String) -> ::diesel_aip_160::anyhow::Result<Self::Predicate> {
                 #[allow(unused_imports)]

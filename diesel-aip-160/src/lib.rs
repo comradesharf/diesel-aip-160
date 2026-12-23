@@ -15,7 +15,7 @@ pub mod search;
 
 pub use compiler::QueryFilter;
 #[cfg(any(feature = "sqlite", feature = "mysql", feature = "postgres"))]
-pub use diesel_helpers::{Backend, FieldAdapter, Predicate, SearchAdapter};
+pub use diesel_helpers::{Backend, FieldAdapter, FunctionAdapter, Predicate, SearchAdapter};
 #[cfg(any(feature = "sqlite", feature = "mysql", feature = "postgres"))]
 pub use ranking::{CompiledQueryFilter, Direction, Ordering, RankingExpression, RankingSignal};
 

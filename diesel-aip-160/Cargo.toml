@@ -69,3 +69,8 @@ diesel = { workspace = true, default-features = false, features = ["32-column-ta
 [[example]]
 name = "postgres_search"
 required-features = ["postgres"]
+
+[[bench]]
+name = "filter_compile"
+harness = false
+required-features = ["sqlite"]

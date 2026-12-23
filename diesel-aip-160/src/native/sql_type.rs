@@ -4,6 +4,7 @@
 use super::SqliteTemporal;
 use anyhow::Result;
 use diesel::sql_types::{self as st, SqlType};
+use std::borrow::Cow;
 
 #[doc(hidden)]
 #[derive(Clone, Debug)]
@@ -35,13 +36,13 @@ pub enum Kind {
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct Type {
-    pub name: String,
+    pub name: Cow<'static, str>,
     pub kind: Kind,
     pub nullable: bool,
     pub unsigned: bool,
 }
 impl Type {
-    fn new(name: &str, kind: Kind) -> Self {
+    fn new(name: impl Into<Cow<'static, str>>, kind: Kind) -> Self {
         Self {
             name: name.into(),
             kind,
@@ -153,7 +154,7 @@ mod pg {
             impl<S: NativeSqlType + 'static> NativeSqlType for st::$sql<S> {
                 fn native_type() -> Type {
                     let inner = S::native_type();
-                    Type::new(&$name(&inner), Kind::$kind(Box::new(inner)))
+                    Type::new($name(&inner), Kind::$kind(Box::new(inner)))
                 }
             }
             impl<T, S: NativeSqlType + 'static> NativeType<T> for st::$sql<S> {}
@@ -161,7 +162,7 @@ mod pg {
     }
     container!(Array, Array, |inner: &Type| format!("{}[]", inner.name));
     fn range_name(inner: &Type, multi: bool) -> String {
-        let base = match inner.name.as_str() {
+        let base = match inner.name.as_ref() {
             "integer" => "int4",
             "bigint" => "int8",
             "numeric" => "num",

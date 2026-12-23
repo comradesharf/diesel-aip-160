@@ -1,6 +1,6 @@
 //! Schema-driven native filtering. SQL names originate only from sealed Diesel
 //! type implementations; literals always travel as bind parameters.
-use crate::compiler::{FieldType, substring_pattern};
+use crate::compiler::{FieldType, TextFunction, substring_pattern};
 use crate::diesel_helpers::Predicate;
 use crate::parser::{Comparator, Value};
 
@@ -69,6 +69,22 @@ pub trait FilterField: Sized {
         C::SqlType: NativeSqlType,
     {
         like(column, pattern, insensitive)
+    }
+
+    fn __aip160_text_function_compare<C>(
+        column: C,
+        field: &str,
+        name: &str,
+        lhs_function: Option<TextFunction>,
+        op: Comparator,
+        value: &Value,
+        rhs_function: Option<TextFunction>,
+    ) -> Result<Predicate<C::Table>>
+    where
+        C: Column + QueryFragment<Backend> + Send + 'static,
+        C::SqlType: NativeType<Self>,
+    {
+        text_function_compare::<C, Self>(column, field, name, lhs_function, op, value, rhs_function)
     }
 }
 impl<T> FilterField for T {}
@@ -253,7 +269,7 @@ fn bind<'b>(ty: &'b Type, value: &'b Bound, mut out: AstPass<'_, 'b, Backend>) -
             #[cfg(feature = "mysql")]
             {
                 let cast = match ty.kind {
-                    Kind::Numeric => Some(ty.name.as_str()),
+                    Kind::Numeric => Some(ty.name.as_ref()),
                     Kind::Unsigned(_) => Some("UNSIGNED"),
                     Kind::Date => Some("DATE"),
                     Kind::Time => Some("TIME(6)"),
@@ -412,7 +428,7 @@ where
         }
         #[cfg(feature = "mysql")]
         if matches!(ty.kind, Kind::Numeric) {
-            ty.name = mysql_decimal_type(&value.text)?;
+            ty.name = mysql_decimal_type(&value.text)?.into();
         }
         let bound =
             parse(&ty, value).map_err(|e| anyhow::anyhow!("field `{field}` ({}): {e}", ty.name))?;
@@ -463,8 +479,172 @@ where
     }))
 }
 
+#[derive(Debug)]
+struct TextFunctionPredicate<C> {
+    column: C,
+    lhs_function: Option<TextFunction>,
+    operator: &'static str,
+    value: Bound,
+    rhs_function: Option<TextFunction>,
+    pattern: bool,
+}
+impl<C> Expression for TextFunctionPredicate<C> {
+    type SqlType = st::Bool;
+}
+impl<C: Column> AppearsOnTable<C::Table> for TextFunctionPredicate<C> {}
+impl<C: Column> SelectableExpression<C::Table> for TextFunctionPredicate<C> {}
+impl<C> ValidGrouping<()> for TextFunctionPredicate<C> {
+    type IsAggregate = No;
+}
+impl<C> QueryId for TextFunctionPredicate<C> {
+    type QueryId = ();
+    const HAS_STATIC_QUERY_ID: bool = false;
+}
+impl<C: QueryFragment<Backend>> QueryFragment<Backend> for TextFunctionPredicate<C> {
+    fn walk_ast<'b>(&'b self, mut out: AstPass<'_, 'b, Backend>) -> QueryResult<()> {
+        out.unsafe_to_cache_prepared();
+        out.push_sql("(");
+        if !matches!(self.value, Bound::Null) {
+            match self.lhs_function {
+                Some(TextFunction::Lower) => out.push_sql("lower("),
+                Some(TextFunction::Upper) => out.push_sql("upper("),
+                Some(TextFunction::Length) => {
+                    #[cfg(feature = "mysql")]
+                    out.push_sql("CHAR_LENGTH(");
+                    #[cfg(not(feature = "mysql"))]
+                    out.push_sql("length(");
+                }
+                None => {}
+            }
+        }
+        self.column.walk_ast(out.reborrow())?;
+        if !matches!(self.value, Bound::Null) && self.lhs_function.is_some() {
+            out.push_sql(")");
+        }
+        out.push_sql(self.operator);
+        if !matches!(self.value, Bound::Null) {
+            match self.rhs_function {
+                Some(TextFunction::Lower) => out.push_sql("lower("),
+                Some(TextFunction::Upper) => out.push_sql("upper("),
+                Some(TextFunction::Length) | None => {}
+            }
+            match &self.value {
+                Bound::Int(v) => out.push_bind_param::<st::BigInt, _>(v)?,
+                Bound::Text(v) => out.push_bind_param::<st::Text, _>(v)?,
+                _ => unreachable!("text function binds only Text or Int"),
+            }
+            if matches!(
+                self.rhs_function,
+                Some(TextFunction::Lower | TextFunction::Upper)
+            ) {
+                out.push_sql(")");
+            }
+            if self.pattern {
+                out.push_sql(" ESCAPE ");
+                out.push_bind_param::<st::Text, _>("\\")?;
+            }
+        }
+        out.push_sql(")");
+        Ok(())
+    }
+}
+
+#[doc(hidden)]
+pub fn text_function_compare<C, T>(
+    column: C,
+    field: &str,
+    name: &str,
+    lhs_function: Option<TextFunction>,
+    op: Comparator,
+    value: &Value,
+    rhs_function: Option<TextFunction>,
+) -> Result<Predicate<C::Table>>
+where
+    C: Column + QueryFragment<Backend> + Send + 'static,
+    C::SqlType: NativeType<T>,
+{
+    ensure!(field == name, "unknown filter field `{field}`");
+    let ty = C::SqlType::native_type();
+    ensure!(
+        matches!(ty.kind, Kind::Text),
+        "field `{field}` is not a text field"
+    );
+    let null_literal = !value.quoted && value.text == "null" && rhs_function.is_none();
+    if null_literal && ty.nullable {
+        ensure!(
+            matches!(op, Comparator::Equal | Comparator::NotEqual),
+            "null supports only = and != comparisons"
+        );
+        return Ok(Box::new(TextFunctionPredicate {
+            column,
+            lhs_function,
+            operator: if op == Comparator::NotEqual {
+                " IS NOT NULL"
+            } else {
+                " IS NULL"
+            },
+            value: Bound::Null,
+            rhs_function: None,
+            pattern: false,
+        }));
+    }
+    if null_literal && !ty.nullable && lhs_function == Some(TextFunction::Length) {
+        ensure!(false, "field `{field}` is not nullable");
+    }
+    match lhs_function {
+        Some(TextFunction::Length) => {
+            ensure!(
+                rhs_function.is_none(),
+                "length() comparison accepts only integer literals"
+            );
+            ensure!(
+                op != Comparator::Has,
+                "length() does not support `:` operator"
+            );
+            ensure!(
+                !value.quoted,
+                "length() requires an unquoted integer literal"
+            );
+            let length: i64 = value
+                .text
+                .parse()
+                .map_err(|e| anyhow::anyhow!("length() requires an integer literal: {e}"))?;
+            Ok(Box::new(TextFunctionPredicate {
+                column,
+                lhs_function,
+                operator: operator(op),
+                value: Bound::Int(length),
+                rhs_function: None,
+                pattern: false,
+            }))
+        }
+        _ => {
+            if op == Comparator::Has {
+                return Ok(Box::new(TextFunctionPredicate {
+                    column,
+                    lhs_function,
+                    operator: " LIKE ",
+                    value: Bound::Text(substring_pattern(&value.text)),
+                    rhs_function,
+                    pattern: true,
+                }));
+            }
+            Ok(Box::new(TextFunctionPredicate {
+                column,
+                lhs_function,
+                operator: operator(op),
+                value: Bound::Text(<C::SqlType as NativeType<T>>::normalize(
+                    value.text.clone(),
+                )?),
+                rhs_function,
+                pattern: false,
+            }))
+        }
+    }
+}
+
 fn wildcard_pattern(value: &str) -> String {
-    let mut pattern = String::new();
+    let mut pattern = String::with_capacity(value.len() + 4);
     for character in value.chars() {
         match character {
             '*' => pattern.push('%'),
