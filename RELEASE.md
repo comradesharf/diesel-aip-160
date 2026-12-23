@@ -12,13 +12,12 @@ Both workspace crates release together in lockstep under a single `vX.Y.Z` tag.
    - `feat:` bumps minor (`0.1.0` → `0.2.0`)
    - `feat!:` or `BREAKING CHANGE:` bumps minor while pre-1.0 (`bump-minor-pre-major: true`)
    - To request a specific version (such as promoting from `0.1.0-beta.8` to `0.1.0`, or later to `1.0.0`), include a `Release-As: X.Y.Z` footer in a commit message.
-2. Release Please opens and maintains a release PR that updates:
+2. Release Please (configured with `"release-type": "simple"` because the `rust` strategy does not support `version.workspace = true` or virtual workspace roots) opens and maintains a release PR that updates:
    - `[workspace.package].version` in `Cargo.toml`
    - `diesel-aip-160-derive` dependency version in `diesel-aip-160/Cargo.toml`
-   - `Cargo.lock`
    - `CHANGELOG.md`
-   - Marked version pins in `diesel-aip-160/README.md` and `diesel-aip-160-derive/README.md`
-3. When the release PR is merged, Release Please creates the `vX.Y.Z` tag and GitHub Release, then the `publish` job publishes `diesel-aip-160-derive`, waits for crates.io index availability, and publishes `diesel-aip-160`.
+   - Marked version pins in `diesel-aip-160/README.md`, `diesel-aip-160-derive/README.md`, and `docs/syntax-and-sql.md`
+3. When the release PR is merged, Release Please creates the `vX.Y.Z` tag and GitHub Release, then the `publish` job publishes `diesel-aip-160-derive`, waits for crates.io index availability, and publishes `diesel-aip-160`. The workflow runs `cargo publish` without `--locked` because `Cargo.lock` is not updated by Release Please's `simple` strategy.
 
 ## One-time repository setup
 

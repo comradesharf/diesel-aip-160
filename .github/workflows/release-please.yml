@@ -50,7 +50,7 @@ jobs:
       - name: Publish diesel-aip-160-derive
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
-        run: cargo publish -p diesel-aip-160-derive --locked
+        run: cargo publish -p diesel-aip-160-derive
 
       - name: Wait for diesel-aip-160-derive on crates.io
         env:
@@ -70,4 +70,4 @@ jobs:
       - name: Publish diesel-aip-160
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
-        run: cargo publish -p diesel-aip-160 --locked
+        run: cargo publish -p diesel-aip-160
