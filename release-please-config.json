@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
-  "release-type": "rust",
+  "release-type": "simple",
   "include-v-in-tag": true,
   "include-component-in-tag": false,
   "bump-minor-pre-major": true,
@@ -9,6 +9,11 @@
     ".": {
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
+        {
+          "type": "toml",
+          "path": "Cargo.toml",
+          "jsonpath": "$.workspace.package.version"
+        },
         {
           "type": "toml",
           "path": "diesel-aip-160/Cargo.toml",
@@ -21,6 +26,10 @@
         {
           "type": "generic",
           "path": "diesel-aip-160-derive/README.md"
+        },
+        {
+          "type": "generic",
+          "path": "docs/syntax-and-sql.md"
         }
       ]
     }
