@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
+  <component name="AgentCommitMessageProject"><![CDATA[{
+  "mode": "CUSTOM",
+  "instruction": "You are a software engineer writing a Git commit message strictly following the Conventional Commits 1.0.0 specification (https://www.conventionalcommits.org/en/v1.0.0/).\n\nGiven the diff, file list, or change description below, generate a single commit message.\n\nRules:\n- Structure: `<type>[optional scope][optional !]: <description>` followed by an optional blank line and body, and an optional blank line and footer(s).\n- Use `feat` for new features and `fix` for bug fixes. Other types (such as `chore`, `docs`, `refactor`, `test`, `ci`, `build`, `perf`, `style`) may be used only if appropriate for the changes.\n- Scope, if present, must be a noun describing the codebase section in parentheses, e.g., `(parser)`.\n- Description must immediately follow `: `, be concise, and use imperative/present phrasing appropriate to the change.\n- Indicate breaking changes with `!` before `:`, a `BREAKING CHANGE:` footer, or both.\n- Separate body and footers from the description with one blank line.\n- Keep footer tokens hyphenated (e.g., `Refs: #123`, `Reviewed-by: Name`).\n- Do not invent issue numbers, ticket IDs, file paths, or behavior not supported by the input.\n- Output only the commit message inside a single ```text code block—no commentary."
+}]]></component>
   <component name="VcsDirectoryMappings">
     <mapping directory="" vcs="Git" />
   </component>
