@@ -5,6 +5,14 @@ public APIs and filter behavior; pin the exact version when upgrading.
 
 ## Unreleased
 
+## [1.0.1](https://github.com/comradesharf/diesel-aip-160/compare/v1.0.0...v1.0.1) (2026-12-23)
+
+
+### Miscellaneous Chores
+
+* trigger release ([b7f8d31](https://github.com/comradesharf/diesel-aip-160/commit/b7f8d31480fa41422b90f9c4f48f73754a984785))
+* trigger release ([7bc23c5](https://github.com/comradesharf/diesel-aip-160/commit/7bc23c55e56dddec92d3803525fc0c027b8c9369))
+
 ## [1.0.0](https://github.com/comradesharf/diesel-aip-160/compare/v0.1.0-beta.8...v1.0.0) (2026-12-23)
 
 

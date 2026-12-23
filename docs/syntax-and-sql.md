@@ -8,7 +8,7 @@ See the [workspace README](../README.md) for a quick overview.
 Enable optional Rust representation integrations as needed:
 
 ```toml
-diesel-aip-160 = { version = "=1.0.0", features = ["postgres", "chrono", "uuid", "numeric", "ipnet-address"] } # x-release-please-version
+diesel-aip-160 = { version = "=1.0.1", features = ["postgres", "chrono", "uuid", "numeric", "ipnet-address"] } # x-release-please-version
 ```
 
 `chrono`, `time`, `uuid`, `numeric` (BigDecimal), `ipnet-address`, and
