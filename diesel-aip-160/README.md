@@ -3,7 +3,7 @@
 Parse AIP-160 filter strings, validate them against model fields, and compile
 them into typed, parameterized Diesel predicates.
 
-**Status: beta (`1.0.0`).** Both crates share this prerelease version. <!-- x-release-please-version -->
+**Status: beta (`1.0.1`).** Both crates share this prerelease version. <!-- x-release-please-version -->
 The public API and filter behavior may change between beta releases.
 
 `diesel-aip-160` re-exports `Aip160Filter`, `Aip160Jsonb`, and `Aip160PgEnum`;
@@ -15,7 +15,7 @@ Enable exactly one database backend (`sqlite`, `mysql`, or `postgres`):
 
 ```toml
 [dependencies]
-diesel-aip-160 = { version = "=1.0.0", features = ["sqlite"] } # x-release-please-version
+diesel-aip-160 = { version = "=1.0.1", features = ["sqlite"] } # x-release-please-version
 diesel = { version = "2", default-features = false, features = ["sqlite"] }
 ```
 
